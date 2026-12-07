@@ -590,6 +590,7 @@ lib/LaTeXML/Package/ifthen.sty.ltxml
 lib/LaTeXML/Package/ifvtex.sty.ltxml
 lib/LaTeXML/Package/ifxetex.sty.ltxml
 lib/LaTeXML/Package/ijcai.sty.ltxml
+lib/LaTeXML/Package/imakeidx.sty.ltxml
 lib/LaTeXML/Package/import.sty.ltxml
 lib/LaTeXML/Package/indentfirst.sty.ltxml
 lib/LaTeXML/Package/infwarerr.sty.ltxml
@@ -1783,6 +1784,9 @@ t/structure/hyperref.xml
 t/structure/IEEE.pdf
 t/structure/IEEE.tex
 t/structure/IEEE.xml
+t/structure/imakeidx.pdf
+t/structure/imakeidx.tex
+t/structure/imakeidx.xml
 t/structure/itemize.pdf
 t/structure/itemize.tex
 t/structure/itemize.xml

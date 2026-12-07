@@ -1,0 +1,150 @@
+# -*- mode: Perl -*-
+# /=====================================================================\ #
+# |  imakeidx                                                           | #
+# | Implementation for LaTeXML                                          | #
+# |=====================================================================| #
+# | Part of LaTeXML:                                                    | #
+# |  Public domain software, not subject to copyright.                  | #
+# |---------------------------------------------------------------------| #
+# | Thomas Bäckdahl     												| #
+# | Code by Claude Opus 5.5												| #
+# \=====================================================================/ #
+package LaTeXML::Package::Pool;
+use strict;
+use warnings;
+use LaTeXML::Package;
+
+# imakeidx lets a document declare several indices with \makeindex[name=...],
+# send entries to them with \index[name]{...} and typeset each with
+# \printindex[name].  LaTeXML never runs makeindex/xindy: index entries become
+# ltx:indexmark elements, and latexmlpost (MakeIndex) builds the index lists.
+#
+# Each index is mapped to an index "list" name:
+#   * the default index (no name, or name=\jobname) uses LaTeXML's standard
+#     list "idx", so it behaves exactly like a plain makeidx index;
+#   * any other index uses its own name, recorded as inlist='name' on the
+#     ltx:indexmark and lists='name' on the ltx:index.
+#     NOTE: latexmlpost (Post::MakeIndex) currently only fills the "idx"
+#     list, so named indices are marked up but not yet populated.
+
+#======================================================================
+# Package options: all concern the external sorting program or page
+# layout, so they are accepted and ignored.
+foreach my $option (qw(makeindex xindy texindy truexindy noautomatic
+  nonewpage quiet original splitindex)) {
+  DeclareOption($option, undef); }
+ProcessOptions();
+
+#======================================================================
+# Helpers
+
+sub imki_jobname {
+  return ToString(Expand(T_CS('\jobname'))); }
+
+# Map an imakeidx index name to a LaTeXML index list name.
+sub imki_listname {
+  my ($name) = @_;
+  $name = (defined $name ? ToString($name) : '');
+  $name =~ s/^\s+|\s+$//g;
+  return ((!length($name) || ($name eq imki_jobname())) ? 'idx' : $name); }
+
+# A fragment usable inside an xml:id.
+sub imki_idfragment {
+  my ($name) = @_;
+  $name =~ s/[^a-zA-Z0-9]//g;
+  return (length($name) ? $name : 'x'); }
+
+#======================================================================
+# \makeindex[key=value,...]
+#   name, title are used; program, options, noautomatic, intoc,
+#   columns, columnsep, columnseprule are accepted and ignored.
+DefKeyVal('imki', 'name',          'Semiverbatim');
+DefKeyVal('imki', 'title',         '');
+DefKeyVal('imki', 'program',       'Semiverbatim');
+DefKeyVal('imki', 'options',       'Semiverbatim');
+DefKeyVal('imki', 'noautomatic',   '', 'true');
+DefKeyVal('imki', 'intoc',         '', 'true');
+DefKeyVal('imki', 'columns',       'Semiverbatim');
+DefKeyVal('imki', 'columnsep',     'Semiverbatim');
+DefKeyVal('imki', 'columnseprule', '', 'true');
+
+DefPrimitive('\makeindex OptionalKeyVals:imki', sub {
+    my ($stomach, $kv) = @_;
+    my $list  = imki_listname($kv && $kv->getValue('name'));
+    my $title = $kv && $kv->getValue('title');
+    AssignValue('imakeidx_defined_' . $list => 1,      'global');
+    AssignValue('imakeidx_title_' . $list   => $title, 'global') if $title;
+    return; });
+
+#======================================================================
+# Layout-only commands: accepted and ignored.
+DefKeyVal('imkiindex', 'level',          '');
+DefKeyVal('imkiindex', 'toclevel',       'Semiverbatim');
+DefKeyVal('imkiindex', 'noclearpage',    '', 'true');
+DefKeyVal('imkiindex', 'firstpagestyle', 'Semiverbatim');
+DefKeyVal('imkiindex', 'headers',        '');
+DefKeyVal('imkiindex', 'othercode',      '');
+DefMacro('\indexsetup RequiredKeyVals:imkiindex', '');
+DefMacro('\splitindexoptions{}',                  '');
+
+#======================================================================
+# \index[name]{entry}
+# Reuses LaTeX.pool's parser for the makeindex entry syntax (! @ | " etc).
+DefMacro('\index[] SanitizedVerbatim', sub {
+    my ($gullet, $name, $phrases) = @_;
+    my $list = imki_listname($name);
+    if (($list ne 'idx') && !LookupValue('imakeidx_defined_' . $list)) {
+      Warn('undefined', $list, $gullet,
+        "imakeidx index '$list' was not declared with \\makeindex[name=$list]"); }
+    return process_index_phrases($gullet, $phrases, ($list eq 'idx' ? undef : $list)); });
+
+#======================================================================
+# \indexprologue[spacing]{text}  -- text placed before the next index only.
+DefPrimitive('\indexprologue[]{}', sub {
+    my ($stomach, $spacing, $text) = @_;
+    AssignValue(imakeidx_prologue => $text, 'global');
+    return; });
+
+#======================================================================
+# \printindex[name]
+DefMacro('\printindex[]', sub {
+    my ($gullet, $name) = @_;
+    my $list     = imki_listname($name);
+    my $title    = LookupValue('imakeidx_title_' . $list) || T_CS('\indexname');
+    my $prologue = LookupValue('imakeidx_prologue');
+    AssignValue(imakeidx_prologue => undef, 'global');
+    return Tokens(T_CS('\lx@imakeidx@printindex'),
+      T_BEGIN, Explode($list), T_END,
+      T_BEGIN, $title,         T_END,
+      ($prologue ? (T_OTHER('['), $prologue, T_OTHER(']')) : ())); });
+
+DefConstructor('\lx@imakeidx@printindex Semiverbatim {} OptionalUndigested',
+  "<ltx:index xml:id='#id' ?#isnamed(lists='#1')>"
+    . "<ltx:title font='#titlefont' _force_font='true'>#2</ltx:title>"
+    . "?#prologue(<ltx:para><ltx:p>#prologue</ltx:p></ltx:para>)"
+    . "</ltx:index>",
+  afterDigest => sub {
+    my ($stomach, $whatsit) = @_;
+    my $list  = ToString($whatsit->getArg(1));
+    my $docid = ToString(Expand(T_CS('\thedocument@ID')));
+    my $id    = ($docid ? "$docid." : '') . 'idx';
+    $id .= '.' . imki_idfragment($list) unless $list eq 'idx';
+    my $title = $whatsit->getArg(2);
+    # Digest the prologue inside its own group, so font changes don't leak.
+    if (my $prologue = $whatsit->getArg(3)) {
+      $whatsit->setProperty(prologue => Digest(Tokens(T_BEGIN, $prologue, T_END))); }
+    noteBackmatterElement($whatsit, 'ltx:index');
+    $whatsit->setProperties(id => $id,
+      isnamed   => ($list ne 'idx'),
+      titlefont => ($title ? $title->getFont : undef));
+    return; },
+  beforeConstruct => sub { adjustBackmatterElement($_[0], $_[1]); });
+
+#======================================================================
+# Commands imakeidx provides (\providecommand) for makeindex cross-references.
+DefMacro('\see{}{}',     '\emph{\seename} #1')  unless IsDefined('\see');
+DefMacro('\seealso{}{}', '\emph{\alsoname} #1') unless IsDefined('\seealso');
+DefMacro('\seename',     'see')                 unless IsDefined('\seename');
+DefMacro('\alsoname',    'see also')            unless IsDefined('\alsoname');
+
+1;
